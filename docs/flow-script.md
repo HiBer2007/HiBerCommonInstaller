@@ -69,6 +69,10 @@
 
 拓展后端（经拓展注册表注入）：`winget`（hci_winget，`winget install --exact --id` 静默；Windows）、`apt`（hci_apt，`apt-get install -y`；POSIX）——自定义后端见 [extension-dev.md](extension-dev.md)「下载后端」。
 
+**多线程分段下载**：`threads`（整数，0=默认 4，1=单流）。HCI 先探测 `Content-Length`/`Accept-Ranges`，支持 Range 时切成 N 段并发拉取（`*.partN`）再合并并校验总大小；`threads` 也可由 `hci_cli --download-threads` 设置（CLI 参数覆盖步骤未写死的缺省）。传输顺序：cpr（libcurl）→ curl.exe 分段 → PowerShell（Invoke-WebRequest，单流）→ 其它链后端；低于 1 MiB 或服务器不支持 Range 时自动退回单流。
+
+**外部下载模式（仅 hci_cli）**：`--external-download <dir>` 时，下载步骤先检查 `<dir>/files/<name>`；存在则直接使用（含 size 校验），不存在则把 `{step,name,url,size,threads}` 写入 `<dir>/downloads.json` 并以 `run()==2` 暂停流程（CLI exit 10）；用户把文件放进 `files/` 后重跑同一命令即可继续。GitHub 资源的 URL 由 `resolveGitHubAsset` 解析（cpr API 失败自动回退 PowerShell API），因此清单里给出的是可直接下载的真实地址。
+
 ```json
 { "type": "download", "url": "https://…", "dest": "{tempDir}/a.bin", "chain": ["curl", "powershell", "direct"] }
 { "type": "download", "asset": "git-for-windows/git", "variant": "MinGit", "dest": "{tempDir}/g.zip" }

@@ -5,6 +5,8 @@
 #include "hci/exec.h"
 #include "hci/extension_registry.h"
 #include "hci/log.h"
+#include "hci/download.h"
+#include "hci/download_http.h"
 #include "hci/payload.h"
 #include "hci/port.h"
 
@@ -171,10 +173,87 @@ std::string fetchGitHubAssetUrl(const std::string& repo,
     }
 }
 
+std::string externalDownloadName(const std::string& url,
+                                 const std::string& variant,
+                                 const std::string& stepId)
+{
+    std::string path = url;
+    const auto cut = path.find_first_of("?#");
+    if (cut != std::string::npos) path = path.substr(0, cut);
+    std::string name;
+    const auto slash = path.find_last_of("/\\");
+    if (slash != std::string::npos) name = path.substr(slash + 1);
+    if (name.empty())
+        name = variant.empty() ? stepId + ".bin" : variant + ".zip";
+    for (auto& c : name) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (!(std::isalnum(u) || c == '.' || c == '-' || c == '_' || c == '+'))
+            c = '_';
+    }
+    if (name == "." || name == "..") name = stepId + ".bin";
+    return name;
+}
+
+bool writeExternalManifest(const std::string& dir, const std::string& product,
+                           const std::string& flowId,
+                           const std::string& installDir,
+                           const std::string& stepId, const std::string& name,
+                           const std::string& url, long long size, int threads,
+                           std::string& error)
+{
+    const fs::path base = fs::u8path(dir);
+    std::error_code ec;
+    fs::create_directories(base / "files", ec);
+    if (ec) {
+        error = "cannot create external download dir: " + ec.message();
+        return false;
+    }
+
+    nlohmann::json entry;
+    entry["step"] = stepId;
+    entry["name"] = name;
+    entry["url"] = url;
+    entry["size"] = size;
+    if (threads > 0) entry["threads"] = threads;
+
+    nlohmann::json doc;
+    doc["schema"] = 1;
+    doc["generatedBy"] = "hci_cli";
+    doc["status"] = "pending";
+    doc["product"] = product;
+    doc["flow"] = flowId;
+    doc["installDir"] = installDir;
+    doc["filesDir"] = (base / "files").u8string();
+    doc["downloads"] = nlohmann::json::array({entry});
+
+    std::ofstream out(base / "downloads.json", std::ios::binary | std::ios::trunc);
+    if (!out) {
+        error = "cannot write downloads.json under " + dir;
+        return false;
+    }
+    out << doc.dump(2) << "\n";
+    out.close();
+
+    std::ofstream readme(base / "README.txt", std::ios::binary | std::ios::trunc);
+    if (readme) {
+        readme << "HCI external download mode\n\n"
+               << "1. Download every file listed in downloads.json.\n"
+               << "2. Save each file into the 'files' directory using exactly\n"
+               << "   the 'name' value from downloads.json.\n"
+               << "3. Re-run the same hci_cli command with the same\n"
+               << "   --external-download directory. Files already present are\n"
+               << "   used and the install continues from there.\n"
+               << "4. If another download is needed later, the flow stops again\n"
+               << "   and rewrites downloads.json.\n";
+    }
+    return true;
+}
+
 } // namespace
 
 int FlowRunner::run(FlowSpec& flow)
 {
+    flowId_ = flow.id;
     // Seed variables (do not override values set by the host/CLI).
     for (auto& kv : flow.seedVars.all()) {
         if (!ctx_.vars().has(kv.first)) ctx_.vars().set(kv.first, kv.second);
@@ -227,6 +306,11 @@ int FlowRunner::run(FlowSpec& flow)
 
         std::string error;
         if (!runStep(flow, step, i, error)) {
+            if (externalPending_) {
+                Log::Warn("flow paused for external downloads (step '"
+                    + externalStep_ + "')");
+                return 2;
+            }
             if (ui_ && ui_->backRequested() && history_.size() >= 2) {
                 // User asked "previous step": re-run the last step.
                 history_.pop_back();      // drop the failed current step
@@ -310,6 +394,7 @@ bool FlowRunner::runStep(FlowSpec& flow, FlowStep& step, size_t& index,
         return false;
     }
 
+    if (!ok && externalPending_) return false;
     if (!ok && step.params.value("optional", false)) {
         // Optional step failed (e.g. Git download on a restricted network):
         // report a warning and continue instead of aborting the whole install.
@@ -643,6 +728,13 @@ bool FlowRunner::handleExecStep(FlowStep& step, std::string& error)
         else if (step.params.contains("asset"))
             dreq.asset = step.params["asset"].get<std::string>();
 
+        int threads = 0;
+        const std::string threadsVar = v.get("downloadThreads");
+        if (!threadsVar.empty()) threads = std::atoi(threadsVar.c_str());
+        if (step.params.contains("threads"))
+            threads = step.params.value("threads", threads);
+        dreq.threads = threads;
+
         std::vector<std::string> chain;
         if (step.params.contains("chain") && step.params["chain"].is_array()) {
             for (auto& c : step.params["chain"])
@@ -656,6 +748,71 @@ bool FlowRunner::handleExecStep(FlowStep& step, std::string& error)
             error = "download: missing url/asset/package";
             return false;
         }
+
+        if (!externalDir_.empty()) {
+            std::string resolvedUrl = dreq.url;
+            long long knownSize = -1;
+            if (resolvedUrl.empty() && !dreq.asset.empty()) {
+                std::string resolveError;
+                if (!hci::download::resolveGitHubAsset(dreq.asset, dreq.variant,
+                        dreq.allowExe, resolvedUrl, knownSize, resolveError)) {
+                    error = "external download: " + resolveError;
+                    return false;
+                }
+            }
+            const std::string name = externalDownloadName(
+                resolvedUrl, dreq.variant, step.id);
+            const fs::path provided = fs::u8path(externalDir_)
+                / "files" / fs::u8path(name);
+            std::error_code ec;
+            if (fs::exists(provided, ec)) {
+                if (knownSize > 0) {
+                    const auto actual = fs::file_size(provided, ec);
+                    if (ec || static_cast<long long>(actual) != knownSize) {
+                        error = "external file '" + name
+                            + "' has unexpected size (expected "
+                            + std::to_string(knownSize) + ")";
+                        return false;
+                    }
+                }
+                if (dreq.dest.empty()) {
+                    error = "external download: step '" + step.id
+                        + "' requires a dest";
+                    return false;
+                }
+                const fs::path destPath = fs::u8path(dreq.dest);
+                if (destPath.has_parent_path())
+                    fs::create_directories(destPath.parent_path(), ec);
+                fs::copy_file(provided, destPath,
+                    fs::copy_options::overwrite_existing, ec);
+                if (ec) {
+                    error = "cannot use external file: " + ec.message();
+                    return false;
+                }
+                Log::Info(fmt("external download used: {} -> {}",
+                              provided.u8string(), dreq.dest));
+                if (bus_) bus_->publish("hci/download",
+                    {{"id", step.id}, {"state", "provided"}, {"name", name}});
+                return true;
+            }
+            std::string manifestError;
+            if (!writeExternalManifest(externalDir_, product_.productName, flowId_,
+                    v.get("installDir"), step.id, name, resolvedUrl, knownSize,
+                    threads, manifestError)) {
+                error = manifestError;
+                return false;
+            }
+            externalPending_ = true;
+            externalStep_ = step.id;
+            error = "external download required: " + name;
+            Log::Warn(error + " -> " + externalDir_);
+            if (bus_) bus_->publish("hci/download",
+                {{"id", step.id}, {"state", "pending"}, {"name", name},
+                 {"url", resolvedUrl}, {"size", knownSize}});
+            if (ui_) ui_->onMessage("External download required: " + name, false);
+            return false;
+        }
+
         // Extra (extension) backends come from the injected registry.
         std::vector<std::shared_ptr<hci::download::IDownloadBackend>> extra;
         if (registry_) {

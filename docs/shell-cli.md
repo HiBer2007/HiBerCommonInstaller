@@ -15,6 +15,8 @@ hci_cli [options]
   --json                    JSON protocol blocks on stdout
   --verbose                 debug logging
   --extensions <dir>        load extensions from directory（默认 <exe>/extensions）
+  --download-threads <n>    parallel connections per download (1-16, default 4)
+  --external-download <dir> list downloads instead of fetching (exit 10)
   --help, -h / --version, -v
 ```
 
@@ -29,6 +31,7 @@ hci_cli [options]
 | 0 | 成功 |
 | 1 | 失败 / 用户取消（流程 abort） |
 | 2 | 用法错误（未知参数、产品/流程缺失、gui/tui 壳未构建、拓展拒绝参数） |
+| 10 | 外部下载模式：待下载清单已写入 `<dir>/downloads.json`，外部完成后重跑 |
 
 ## JSON 协议（--json）
 

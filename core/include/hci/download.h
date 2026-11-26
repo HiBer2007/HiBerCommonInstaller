@@ -27,6 +27,7 @@ struct DownloadRequest {
     std::string package;  // package id (winget / apt backends)
     std::string dest;     // output file/directory (optional for installers)
     long long maxSeconds = 0; // per-backend network cap (0 = backend default)
+    int threads = 0;          // parallel connections for cpr backends (0 = default, 1 = single)
 };
 
 struct DownloadResult {

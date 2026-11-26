@@ -9,9 +9,11 @@
 //   --json                    JSON protocol blocks on stdout
 //   --verbose                 debug logging
 //   --extensions <dir>        extension directory (dll / .hci)
+//   --download-threads <n>    parallel connections per download (1-16)
+//   --external-download <dir> list downloads instead of fetching (exit 10)
 //   --help, -h / --version, -v
 //
-// Exit codes: 0 success, 1 failure, 2 usage error.
+// Exit codes: 0 success, 1 failure, 2 usage error, 10 external downloads pending.
 
 #include "hci/entry.h"
 #include "hci/exec.h"
@@ -20,7 +22,10 @@
 #include "hci/log.h"
 #include "hci/port.h"
 
+#include <nlohmann/json.hpp>
+
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -49,6 +54,8 @@ struct CliOptions {
     std::string flow;          // "" -> install
     bool jsonOut = false;
     bool verbose = false;
+    int downloadThreads = 0;
+    std::string externalDownload;
     std::string extensionsDir;
     std::vector<std::string> extensionArgs; // unknown args -> extension handlers
 };
@@ -68,6 +75,9 @@ void printUsage(std::ostream& os)
           "  --json                    JSON protocol blocks on stdout\n"
           "  --verbose                 debug logging\n"
           "  --extensions <dir>        load extensions from directory\n"
+          "  --download-threads <n>    parallel connections per download (1-16)\n"
+          "  --external-download <dir> list downloads instead of fetching them;\n"
+          "                            put files in <dir>/files and re-run (exit 10)\n"
           "  --help, -h                show this help\n"
           "  --version, -v             version\n\n"
           "Exit codes: 0 success, 1 failure, 2 usage error.\n";
@@ -90,6 +100,22 @@ bool parseArgs(int argc, char** argv, CliOptions& o, std::string& err)
         if (a == "--product" && i + 1 < argc) { o.productJson = argv[++i]; continue; }
         if (a == "--flow" && i + 1 < argc) { o.flow = argv[++i]; continue; }
         if (a == "--extensions" && i + 1 < argc) { o.extensionsDir = argv[++i]; continue; }
+        if (a == "--download-threads" && i + 1 < argc) {
+            o.downloadThreads = std::atoi(argv[++i]);
+            continue;
+        }
+        if (a.rfind("--download-threads=", 0) == 0) {
+            o.downloadThreads = std::atoi(a.c_str() + 19);
+            continue;
+        }
+        if (a == "--external-download" && i + 1 < argc) {
+            o.externalDownload = argv[++i];
+            continue;
+        }
+        if (a.rfind("--external-download=", 0) == 0) {
+            o.externalDownload = a.substr(20);
+            continue;
+        }
         // Unknown args are routed to extension cliArgs handlers (M2).
         o.extensionArgs.push_back(a);
         continue;
@@ -403,6 +429,10 @@ int main(int argc, char* argv[])
     if (!opt.installPath.empty()) ctx.vars().set("installDir", opt.installPath);
     if (!opt.language.empty()) ctx.vars().set("language", opt.language);
     ctx.vars().setBool("silent", opt.silent);
+    if (opt.downloadThreads > 0)
+        ctx.vars().setInt("downloadThreads", opt.downloadThreads);
+    if (!opt.externalDownload.empty())
+        ctx.vars().set("externalDownloadDir", opt.externalDownload);
 
     auto script = createLuaEngine();
     EventBus bus;
@@ -444,8 +474,43 @@ int main(int argc, char* argv[])
     runner.setEventBus(&bus);
     runner.setRegistry(&registry);
     runner.setBaseDir(dirOf(flowFile));
+    if (!opt.externalDownload.empty())
+        runner.setExternalDownload(opt.externalDownload);
 
     int rc = runner.run(flow);
     loader.shutdownAll();
+    if (rc == 2) {
+        const std::string manifestPath = port::joinPath(
+            opt.externalDownload, "downloads.json");
+        nlohmann::json doc;
+        {
+            std::ifstream mf(manifestPath);
+            if (mf) doc = nlohmann::json::parse(mf, nullptr, false);
+        }
+        if (opt.jsonOut) {
+            nlohmann::json event;
+            event["category"] = "hci";
+            event["event"] = "downloads-required";
+            event["exitCode"] = 10;
+            event["manifest"] = manifestPath;
+            event["data"] = doc;
+            std::cout << "=====JSON-BEGIN=====\n"
+                << event.dump(2) << "\n=====JSON-END=====\n";
+        } else {
+            std::cout << "[!] External downloads required.\n";
+            if (doc.contains("downloads") && doc["downloads"].is_array()) {
+                for (const auto& d : doc["downloads"]) {
+                    std::cout << "    " << d.value("name", "") << "\n"
+                              << "      url : " << d.value("url", "") << "\n"
+                              << "      save: " << d.value("name", "") << "\n";
+                }
+            }
+            std::cout << "    manifest: " << manifestPath << "\n"
+                      << "    put the file(s) into: "
+                      << port::joinPath(opt.externalDownload, "files") << "\n"
+                      << "    then re-run the same command.\n";
+        }
+        return 10;
+    }
     return rc;
 }

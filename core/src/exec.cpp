@@ -7,6 +7,7 @@
 
 #include <cpr/cpr.h>
 
+#include <atomic>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -215,7 +216,10 @@ bool runProcess(const std::vector<std::string>& command, int waitMs,
     for (auto& a : command) appendArg(a);
 
     // Redirect output to a temp file (avoids pipe-buffer deadlock).
-    std::string tmpOut = port::tempDir() + "/hci_proc_out.txt";
+    static std::atomic<unsigned long long> processSequence{0};
+    std::string tmpOut = port::tempDir() + "/hci_proc_"
+        + std::to_string(::GetCurrentProcessId()) + "_"
+        + std::to_string(processSequence.fetch_add(1)) + ".txt";
     std::wstring wTmp;
     int n = ::MultiByteToWideChar(CP_UTF8, 0, tmpOut.c_str(), -1, nullptr, 0);
     if (n > 0) { wTmp.resize(static_cast<size_t>(n) - 1); ::MultiByteToWideChar(CP_UTF8, 0, tmpOut.c_str(), -1, &wTmp[0], n); }

@@ -1,6 +1,7 @@
 // hci::download implementation (built-in backends + chain runner).
 
 #include "hci/download.h"
+#include "hci/download_http.h"
 
 #include "hci/exec.h"
 #include "hci/log.h"
@@ -31,7 +32,17 @@ public:
                std::string& error) override
     {
         Log::Info(fmt("download backend 'direct': url={}", req.url));
-        return exec::downloadFile(req.url, req.dest, progress, &error);
+        if (httpDownload(req.url, req.dest, req.threads, req.maxSeconds,
+                         progress, error)) {
+            return true;
+        }
+        std::string psError;
+        if (httpDownloadViaPowerShell(req.url, req.dest, req.threads,
+                                      req.maxSeconds, progress, psError)) {
+            return true;
+        }
+        error += "; powershell: " + psError;
+        return false;
     }
 };
 
@@ -51,52 +62,23 @@ public:
         Log::Info(fmt("download backend 'github': repo={} variant={} exe={}",
                       req.asset, req.variant, req.allowExe ? "yes" : "no"));
         std::string url;
-        try {
-            cpr::Response r = cpr::Get(
-                cpr::Url{"https://api.github.com/repos/" + req.asset +
-                         "/releases/latest"},
-                cpr::Header{{"Accept", "application/vnd.github+json"},
-                            {"User-Agent", "hci/1.0"},
-                            {"X-GitHub-Api-Version", "2022-11-28"}},
-                cpr::Timeout{15000});
-            if (r.status_code != 200) {
-                error = "GitHub API HTTP " + std::to_string(r.status_code);
-                return false;
-            }
-            nlohmann::json j = nlohmann::json::parse(r.text, nullptr, false);
-            if (j.is_discarded() || !j.contains("assets")) {
-                error = "GitHub API: unexpected payload";
-                return false;
-            }
-            std::string upPattern = req.variant;
-            for (auto& c : upPattern)
-                c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-            for (auto& a : j["assets"]) {
-                std::string name = a.value("name", "");
-                std::string upName = name;
-                for (auto& c : upName)
-                    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-                if (upName.find(upPattern) == std::string::npos) continue;
-                if (upName.find("64-BIT") == std::string::npos) continue;
-                bool zipMatch = upName.rfind(".ZIP") == upName.size() - 4 ||
-                                upName.rfind(".7Z.EXE") == upName.size() - 7;
-                bool exeMatch = req.allowExe &&
-                                upName.rfind(".EXE") == upName.size() - 4 &&
-                                upName.rfind(".7Z.EXE") != upName.size() - 7;
-                if (zipMatch || exeMatch) {
-                    url = a.value("browser_download_url", "");
-                    break;
-                }
-            }
-            if (url.empty()) {
-                error = "GitHub API: no matching asset for '" + req.variant + "'";
-                return false;
-            }
-        } catch (const std::exception& e) {
-            error = std::string("GitHub API request failed: ") + e.what();
+        long long size = -1;
+        if (!resolveGitHubAsset(req.asset, req.variant, req.allowExe,
+                                url, size, error)) {
             return false;
         }
-        return exec::downloadFile(url, req.dest, progress, &error);
+        Log::Info(fmt("download backend 'github': asset={} size={}", url, size));
+        if (httpDownload(url, req.dest, req.threads, req.maxSeconds,
+                         progress, error)) {
+            return true;
+        }
+        std::string psError;
+        if (httpDownloadViaPowerShell(url, req.dest, req.threads,
+                                      req.maxSeconds, progress, psError)) {
+            return true;
+        }
+        error += "; powershell: " + psError;
+        return false;
     }
 };
 
@@ -112,7 +94,7 @@ public:
     {
         return !req.url.empty();
     }
-    bool fetch(DownloadRequest& req, DownloadProgress,
+    bool fetch(DownloadRequest& req, DownloadProgress progress,
                std::string& error) override
     {
         if (req.dest.empty()) {
@@ -121,39 +103,8 @@ public:
         }
         Log::Info(fmt("download backend 'powershell': url={} -> {}", req.url,
                       req.dest));
-        // Single-quote shell escaping: ' -> ''
-        const std::string sq = "'";
-        auto q = [sq](std::string s) {
-            std::string out;
-            for (char c : s) {
-                if (c == '\'') out += "''";
-                else out += c;
-            }
-            return sq + out + sq;
-        };
-        const long long cap = req.maxSeconds > 0 ? req.maxSeconds : 330;
-        std::string cmd = "Invoke-WebRequest -Uri " + q(req.url) +
-                          " -OutFile " + q(req.dest) +
-                          " -TimeoutSec " + std::to_string(cap);
-        hci::exec::ProcessResult r;
-        if (!hci::exec::runProcess(
-                {"powershell", "-NoProfile", "-NonInteractive",
-                 "-ExecutionPolicy", "Bypass", "-Command", cmd},
-                (cap + 20) * 1000, r)) {
-            error = "powershell failed to start";
-            return false;
-        }
-        if (r.exitCode != 0) {
-            error = r.output.empty()
-                ? "Invoke-WebRequest failed (exit " +
-                      std::to_string(r.exitCode) + ")"
-                : r.output.substr(0, r.output.size() < 400
-                                        ? r.output.size() : 400);
-            std::error_code ec;
-            fs::remove(fs::u8path(req.dest), ec);
-            return false;
-        }
-        return true;
+        return httpDownloadViaPowerShell(req.url, req.dest, req.threads,
+                                         req.maxSeconds, progress, error);
     }
 };
 
@@ -211,47 +162,19 @@ public:
     {
         return !req.asset.empty() && !req.variant.empty() && !req.dest.empty();
     }
-    bool fetch(DownloadRequest& req, DownloadProgress,
+    bool fetch(DownloadRequest& req, DownloadProgress progress,
                std::string& error) override
     {
         Log::Info(fmt("download backend 'github-ps': repo={} variant={}",
                       req.asset, req.variant));
-        auto quote = [](std::string s) {
-            std::string out = "'";
-            for (char c : s) {
-                if (c == '\'') out += "''";
-                else out += c;
-            }
-            return out + "'";
-        };
-        const std::string pattern = req.allowExe
-            ? "($a.Name -like '*" + req.variant + "*' -and $a.Name -like '*64-bit*')"
-            : "($a.Name -like '*" + req.variant + "*' -and $a.Name -like '*64-bit*' -and $a.Name -like '*.zip')";
-        const long long cap = req.maxSeconds > 0 ? req.maxSeconds : 870;
-        std::string cmd =
-            "$ErrorActionPreference='Stop';"
-            "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;"
-            "$r=Invoke-RestMethod -TimeoutSec " + std::to_string((std::min)(cap, 60LL)) + " -Uri 'https://api.github.com/repos/" + req.asset + "/releases/latest';"
-            "$u='';foreach($a in $r.assets){if(" + pattern + "){$u=$a.browser_download_url;break}};"
-            "if(-not $u){throw 'no matching asset for " + req.variant + "'};"
-            "Invoke-WebRequest -UseBasicParsing -TimeoutSec " + std::to_string(cap) + " -Uri $u -OutFile " + quote(req.dest);
-        hci::exec::ProcessResult r;
-        if (!hci::exec::runProcess(
-                {"powershell", "-NoProfile", "-NonInteractive",
-                 "-ExecutionPolicy", "Bypass", "-Command", cmd},
-                (cap + 30) * 1000, r)) {
-            error = "powershell failed to start";
+        std::string url;
+        long long size = -1;
+        if (!resolveGitHubAsset(req.asset, req.variant, req.allowExe,
+                                url, size, error)) {
             return false;
         }
-        if (r.exitCode != 0) {
-            std::error_code ec;
-            fs::remove(fs::u8path(req.dest), ec);
-            error = r.output.empty()
-                ? "github-ps failed (exit " + std::to_string(r.exitCode) + ")"
-                : r.output.substr(0, r.output.size() < 400 ? r.output.size() : 400);
-            return false;
-        }
-        return true;
+        return httpDownloadViaPowerShell(url, req.dest, req.threads,
+                                         req.maxSeconds, progress, error);
     }
 };
 

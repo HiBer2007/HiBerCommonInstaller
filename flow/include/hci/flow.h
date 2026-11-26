@@ -133,6 +133,12 @@ public:
     // Base directory for relative paths in flow steps (flow file location).
     void setBaseDir(const std::string& dir) { baseDir_ = dir; }
 
+    // External download mode (CLI only): every download step first checks
+    // "<dir>/files/<name>"; when absent the flow stops (run() returns 2)
+    // and "<dir>/downloads.json" lists what still has to be fetched.
+    void setExternalDownload(const std::string& dir) { externalDir_ = dir; }
+    bool externalPending() const { return externalPending_; }
+
     // Runs the flow; returns 0 on success, 1 on failure/cancel.
     int run(FlowSpec& flow);
 
@@ -153,6 +159,10 @@ private:
     ResourceReader resourceReader_;
     std::string baseDir_;
     std::vector<size_t> history_; // executed step indexes (back navigation)
+    std::string externalDir_;
+    std::string flowId_;
+    bool externalPending_ = false;
+    std::string externalStep_;
 };
 
 } // namespace hci
