@@ -1,3 +1,4 @@
+#include <filesystem>
 // hci::download - HTTP transport helpers (segmented multi-thread downloads).
 
 #include "hci/download_http.h"

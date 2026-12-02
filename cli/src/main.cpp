@@ -1,3 +1,4 @@
+#include <filesystem>
 // hci_cli - CLI shell (console subsystem, zero Qt).
 //
 // Core args (extension args arrive in M2 via extension cliArgs handlers):
@@ -484,7 +485,7 @@ int main(int argc, char* argv[])
             opt.externalDownload, "downloads.json");
         nlohmann::json doc;
         {
-            std::ifstream mf(manifestPath);
+            std::ifstream mf(fs::u8path(manifestPath));
             if (mf) doc = nlohmann::json::parse(mf, nullptr, false);
         }
         if (opt.jsonOut) {

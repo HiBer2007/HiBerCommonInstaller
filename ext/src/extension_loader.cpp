@@ -1,3 +1,4 @@
+#include <filesystem>
 #include "hci/extension.h"
 
 #include "hci/log.h"

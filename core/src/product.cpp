@@ -1,3 +1,4 @@
+#include <filesystem>
 #include "hci/product.h"
 
 #include <nlohmann/json.hpp>
@@ -6,13 +7,15 @@
 #include <sstream>
 #include <stdexcept>
 
+namespace fs = std::filesystem;
+
 namespace hci {
 
 namespace {
 
 std::string readTextFile(const std::string& path)
 {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(fs::u8path(path), std::ios::binary);
     if (!f) throw std::runtime_error("cannot open file: " + path);
     std::ostringstream ss;
     ss << f.rdbuf();

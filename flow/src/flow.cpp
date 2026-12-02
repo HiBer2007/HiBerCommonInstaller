@@ -1,3 +1,4 @@
+#include <filesystem>
 #include "hci/flow.h"
 
 #include "hci/elevation.h"
@@ -69,7 +70,7 @@ FlowSpec FlowSpec::loadString(const std::string& jsonText)
 
 FlowSpec FlowSpec::loadFile(const std::string& jsonPath)
 {
-    std::ifstream f(jsonPath, std::ios::binary);
+    std::ifstream f(fs::u8path(jsonPath), std::ios::binary);
     if (!f) throw std::runtime_error("cannot open flow file: " + jsonPath);
     std::ostringstream ss;
     ss << f.rdbuf();
@@ -121,7 +122,7 @@ bool truthy(const std::string& s)
 
 std::string readText(const std::string& path)
 {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(fs::u8path(path), std::ios::binary);
     if (!f) return {};
     std::ostringstream ss;
     ss << f.rdbuf();
@@ -619,7 +620,7 @@ bool FlowRunner::handleExecStep(FlowStep& step, std::string& error)
             return exec::cleanDir(target, &error);
         }
         std::error_code ec;
-        for (auto& entry : std::filesystem::directory_iterator(std::filesystem::u8path(target), ec)) {
+        for (auto& entry : std::filesystem::directory_iterator(fs::u8path(target), ec)) {
             const std::string name = entry.path().filename().u8string();
             if (std::find(keep.begin(), keep.end(), name) != keep.end()) continue;
             std::filesystem::remove_all(entry.path(), ec);

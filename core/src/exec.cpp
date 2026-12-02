@@ -1,3 +1,4 @@
+#include <filesystem>
 #include "hci/exec.h"
 
 #include "hci/payload.h"
@@ -279,7 +280,7 @@ bool runProcess(const std::vector<std::string>& command, int waitMs,
     ::CloseHandle(pi.hProcess);
 
     // Read captured output.
-    std::ifstream f(tmpOut, std::ios::binary);
+    std::ifstream f(fs::u8path(tmpOut), std::ios::binary);
     if (f) {
         std::ostringstream ss;
         ss << f.rdbuf();
