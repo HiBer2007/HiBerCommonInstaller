@@ -2,7 +2,7 @@
 
 通用安装器框架（Generic installer framework）：**核心 + 流程控制器 + 拓展主机 + GUI/TUI/CLI 三壳**，高度可复用（含其依赖子模块）。与产品解耦——一切产品属性由 `product.json` + 流程脚本描述，各接入方集成细节由宿主仓库维护。
 
-- **协议**：LGPL-2.1
+- **协议**：OIHS 1.1
 - **命名空间**：`hci`（target 前缀 `hci_`）
 - **核心零 Qt**：C++17 + nlohmann-json + Lua 5.4 + libzippp + cpr（vcpkg）
 - **品牌铁律**：所有产品属性可自定义，但必须显示 `Powered by HiBer Common Installer Module`（CLI/TUI 大号 banner）
@@ -59,3 +59,14 @@ build/cli/hci_cli --product build/examples/demo/product.json --flow install --si
 - [docs/pitfalls.md](docs/pitfalls.md) — 踩坑清单
 
 详见 [DESIGN.md](DESIGN.md)（权威设计文档）与 [usage.md](usage.md)（精简手册）。
+
+## 许可证
+
+本项目采用 **OH IT'S HiBer'S SHIT 私有许可证（OIHS）版本 1.1**。OIHS 是私有、源码可用的许可证，不是开源许可证，不向公众授予使用许可。
+
+除 OIHS 1.1 明确允许的情形外，任何使用均须取得单独的书面 OIHS-UAL；商业使用须取得明确允许商业使用的 UAL。官方发布的二进制发行文件可无需 UAL 用于非商业用途。贡献受 OIHS-CLA 管辖（参见 https://github.com/HiBer2007/OIHS）。
+
+- 英文正式文本：[LICENSE](LICENSE)
+- 中文译本：[LICENSE.CN](LICENSE.CN)
+
+SPDX-License-Identifier: LicenseRef-OIHS-1.1

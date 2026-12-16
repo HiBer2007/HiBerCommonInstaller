@@ -1,7 +1,9 @@
-﻿DemoApp - Demo Product License (placeholder)
+DemoApp - Demo Product License (placeholder)
 
 This is a demonstration product configuration for the HiBer Common
 Installer Module. Replace this file with the real license text of your
 product.
 
-HiBerCommonInstaller itself is LGPL-2.1 (see repository LICENSE).
+HiBerCommonInstaller itself is licensed under the OH IT'S HiBer'S SHIT
+Private License (OIHS) Version 1.1. See repository LICENSE (English
+official text) and LICENSE.CN (Chinese translation).
