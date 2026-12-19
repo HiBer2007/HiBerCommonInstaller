@@ -4,5 +4,5 @@ This product is distributed as a single self-contained executable with the
 license, flow definitions and payload embedded via Qt resources.
 
 HiBerCommonInstaller itself is licensed under the OH IT'S HiBer'S SHIT
-Private License (OIHS) Version 1.2. See repository LICENSE (English
+Limited Open-Source License (OIHS) Version 1.3. See repository LICENSE (English
 official text) and LICENSE.CN (Chinese translation).
